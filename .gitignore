@@ -1,0 +1,28 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- data: versioned with DVC, not git ---
+data/raw/*
+data/interim/*
+data/processed/*
+!data/raw/.gitkeep
+!data/interim/.gitkeep
+!data/processed/.gitkeep
+
+# --- artifacts: checkpoints, hydra logs, reports ---
+outputs/*
+!outputs/.gitkeep
+
+# --- sandbox-local caches (dvc system/global dirs) ---
+.cache/
+
+# --- OS ---
+.DS_Store
