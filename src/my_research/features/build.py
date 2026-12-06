@@ -65,7 +65,8 @@ def build_feature_frame(df, feature_set="full", include_lags=False):
     raise ValueError(f"Неизвестный набор признаков: {feature_set!r}")
 
 
-def build_preprocessor(feature_set="full", include_route=False, include_year=False, include_lags=False):
+def build_preprocessor(feature_set="full", include_route=False,
+                       include_year=False, include_lags=False):
     """Препроцессор для линейных моделей; флаги должны совпадать с build_feature_frame."""
     if feature_set == "baseline":
         return ColumnTransformer([

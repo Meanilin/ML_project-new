@@ -14,6 +14,14 @@ paths:
   processed: data/processed
   outputs: outputs
 
+validation:
+  initial_train_months: 12   # минимальный train до первого фолда
+  step_months: 6             # окно валидации — полгода (expanding window)
+
+mlflow:
+  tracking_uri: sqlite:///${paths.outputs}/mlflow.db
+  experiment: flights-delay
+
 hydra:
   run:
     dir: ${paths.outputs}/hydra/${now:%Y-%m-%d_%H-%M-%S}
