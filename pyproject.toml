@@ -1,0 +1,46 @@
+[project]
+name = "my-research"
+version = "0.1.0"
+description = "Flight delay prediction: EDA, baselines and models (cookiecutter-ds layout, uv + Hydra)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "hydra-core>=1.3.2",
+    "matplotlib>=3.9",
+    "numpy>=1.26",
+    "omegaconf>=2.3",
+    "pandas>=2.2",
+    "scikit-learn>=1.5",
+    "torch>=2.4",
+    "torchvision>=0.19",
+    "tqdm>=4.66",
+]
+
+[dependency-groups]
+dev = [
+    "dvc>=3.16",
+    "ipykernel>=6.29",
+    "jupyterlab>=4.2",
+    "pytest>=8.2",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/my_research"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "scripts", "tests"]
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
