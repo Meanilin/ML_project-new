@@ -1,0 +1,5 @@
+name: flights
+raw_file: flights_sample_3m.csv
+delay_threshold_min: 15.0
+test_split_date: "2023-01-01"
+train_subsample: null

@@ -1,0 +1,4 @@
+name: full
+include_route: false
+include_year: false
+include_lags: true

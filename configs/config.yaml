@@ -1,0 +1,19 @@
+defaults:
+  - data: flights
+  - features: full
+  - model: logreg
+  - _self_
+
+experiment:
+  name: ${features.name}_${model.name}
+  seed: 42
+
+paths:
+  raw: data/raw
+  interim: data/interim
+  processed: data/processed
+  outputs: outputs
+
+hydra:
+  run:
+    dir: ${paths.outputs}/hydra/${now:%Y-%m-%d_%H-%M-%S}
