@@ -14,7 +14,6 @@ from pathlib import Path
 import hydra
 import joblib
 import mlflow
-from lightgbm import LGBMClassifier
 from sklearn.metrics import average_precision_score, f1_score, roc_auc_score
 
 from my_research.data.flights import prepare_flights
@@ -24,6 +23,7 @@ from my_research.features.build import (
     build_feature_frame,
     frame_kwargs,
 )
+from my_research.models.build import RAW_FEATURE_MODELS
 from my_research.utils.tracking import setup_mlflow
 
 
@@ -45,7 +45,8 @@ def main(cfg):
     test = (flown.FL_DATE >= cfg.data.test_split_date).to_numpy()
     X, y = X[test], flown["delayed"].to_numpy()[test]
 
-    if isinstance(estimator, LGBMClassifier):
+    # деревья на сырых признаках учились на category-dtype — тест должен совпадать
+    if cfg.model.name in RAW_FEATURE_MODELS:
         for c in set(CATEGORICAL_FEATURES + HIGH_CARDINALITY_FEATURES) & set(X.columns):
             X[c] = X[c].astype("category")
 

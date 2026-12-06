@@ -1,93 +1,101 @@
-# ML_project
+# my-research
 
+ML-проект со структурой на основе [cookiecutter-data-science](https://cookiecutter-data-science.drivendata.org/):
+менеджер зависимостей — [uv](https://docs.astral.sh/uv/), конфиги экспериментов — [Hydra](https://hydra.cc/),
+данные версионируются через [DVC](https://dvc.org/).
 
+**Задача:** по данным, известным до вылета, предсказать задержку вылета рейса более чем на 15 минут
+([Flight Delay Dataset 2019–2023](https://www.kaggle.com/datasets/patrickzel/flight-delay-dataset-2018-2023)).
+Основная метрика — ROC-AUC, валидация по времени. EDA и бейзлайн на LogReg — `notebooks/01_eda.ipynb`.
 
-## Getting started
+## Результаты
+В `RESULTS.md`
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Быстрый старт
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+```bash
+uv sync                                                                     # создать .venv и установить зависимости
+uv run jupyter lab notebooks/                                               # EDA и визуализация
+uv run scripts/train.py                                                     # обучение: по дефолту full + logreg
+uv run scripts/train.py model=lgbm                                          # LightGBM на полном наборе (с лагами)
+uv run scripts/train.py model=lgbm tuning.enabled=true tuning.n_trials=20   # + подбор гиперпараметров optuna
+uv run scripts/train.py features=baseline model=logreg                      # бейзлайн из EDA
+uv run scripts/evaluate.py model=lgbm                                       # финальная оценка на test
+```
 
-## Add your files
+> Скрипты запускайте из корня репозитория: пути в конфигах относительные.
+> Чекпоинт, метрики и разрешённый конфиг прогона — в `outputs/<эксперимент>/`.
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## Схема эксперимента
+
+1. **test-период** (всё с `data.test_split_date`) трогается один раз — в `evaluate.py`.
+2. Признаки строятся на всём фрейме: преобразования не обучаются на данных,
+   лаги используют только прошлое каждого рейса — утечки нет.
+3. Внутри train-периода — expanding window по полугодиям (`validation.*` в конфиге).
+4. Порог F1 подбирается на out-of-fold прогнозах; финальная модель учится на всём train.
+5. `scripts/evaluate.py` — итоговая оценка на test с порогом из валидации.
+
+## Структура
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.t-education.com/m.danilin/ml_project.git
-git branch -M main
-git push -uf origin main
+my-research/
+├── pyproject.toml          # зависимости (uv)
+├── configs/                # конфиги экспериментов (Hydra): группы data / features / model
+│   ├── features/           #   baseline (из EDA) | full (все до-вылетные признаки)
+│   ├── model/              #   logreg | lgbm (гиперпараметры)
+│   └── data/               #   путь к данным, порог таргета, временной сплит
+├── data/                   # в .gitignore, версионируется через DVC
+│   ├── raw/                #   flights_sample_3m.csv, full_30m.csv, dictionary.html
+│   ├── interim/            #   промежуточные артефакты
+│   └── processed/          #   готовые к обучению
+├── notebooks/              # только исследование и визуализация
+│   └── 01_eda.ipynb        #   EDA + бейзлайн на LogReg
+├── src/my_research/        # основной код как пакет (editable install)
+│   ├── data/               #   flights.py: загрузка, отсечение утечек, таргет
+│   ├── features/           #   build: полный набор признаков до вылета; lags (история задержек); temporal, route, cyclical, baseline
+│   ├── models/             #   архитектуры / обёртки
+│   ├── training/           #   train loop, лоссы, метрики
+│   ├── evaluation/         #   метрики, отчёты
+│   └── utils/              #   repro: set_seed
+├── scripts/                # train.py, evaluate.py — точки входа на Hydra-конфигах
+├── tests/
+└── outputs/                # чекпоинты, отчёты, hydra-логи (в .gitignore)
 ```
 
-## Integrate with your tools
+## Данные и DVC
 
-* [Set up project integrations](https://gitlab.t-education.com/m.danilin/ml_project/-/settings/integrations)
+Директории `data/*` игнорируются git-ом; тяжёлые данные версионируются DVC.
+В `data/raw` лежат `flights_sample_3m.csv` (3M строк), `full_30m.csv` (полные данные) и `dictionary.html`.
 
-## Collaborate with your team
+Получение датасетов:
+- [Семпл (3m)](https://www.kaggle.com/datasets/patrickzel/flight-delay-and-cancellation-dataset-2019-2023)
+- [Полный датасет (30m)](https://www.kaggle.com/datasets/patrickzel/flight-delay-and-cancellation-dataset-2019-2023/versions/6)
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+```bash
+uv run dvc add data/raw
+uv run dvc push
+```
 
-## Test and Deploy
+## Эксперименты (MLflow)
 
-Use the built-in continuous integration in GitLab.
+Каждый `scripts/train.py` и `scripts/evaluate.py` пишет прогон в MLflow:
+параметры (весь резолвнутый конфиг), метрики и артефакты (`model.joblib`, `metrics.json`, `config.yaml`). Хранится в sqlite в `outputs/mlflow.db`, артефакты —
+в `outputs/mlartifacts/`.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+```bash
+uv run mlflow ui --backend-store-uri sqlite:///outputs/mlflow.db
+```
 
-***
+## Ноутбуки
 
-# Editing this README
+```bash
+uv run jupyter lab notebooks/
+```
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+## Зависимости
 
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+```bash
+uv add <pkg>             # добавить в основные
+uv add --group dev <pkg> # добавить в dev-группу
+uv lock && uv sync       # обновить lock-файл и окружение
+```
