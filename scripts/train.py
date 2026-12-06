@@ -152,7 +152,9 @@ def main(cfg):
 
         def objective(trial):
             params = suggest_params(trial, search_cfg)
-            fold_report, _, _ = run_cv(cfg, params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features)
+            fold_report, _, _ = run_cv(
+                cfg, params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features
+            )
             value = float(np.mean([f["roc_auc"] for f in fold_report]))
             print(f"  trial {trial.number}: cv roc_auc={value:.4f} | {params}")
             return value
@@ -165,7 +167,9 @@ def main(cfg):
         best_params = dict(study.best_params)
         print(f"лучшие параметры: {best_params} (cv roc_auc={study.best_value:.4f})")
 
-    fold_report, proba_oof, y_oof = run_cv(cfg, best_params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features)
+    fold_report, proba_oof, y_oof = run_cv(
+        cfg, best_params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features
+    )
 
     # порог подбираем на out-of-fold прогнозах — все они вне обучения своих моделей
     thresholds = np.linspace(0.05, 0.95, 181)
