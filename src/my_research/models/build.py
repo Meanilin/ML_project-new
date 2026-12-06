@@ -1,12 +1,22 @@
 """Собирает оценщик и препроцессор из hydra-конфига (configs/model/*.yaml)."""
 
+from catboost import CatBoostClassifier
 from lightgbm import LGBMClassifier
-from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import (
+    ExtraTreesClassifier,
+    HistGradientBoostingClassifier,
+    RandomForestClassifier,
+)
+from sklearn.linear_model import LogisticRegression, SGDClassifier
+from xgboost import XGBClassifier
 
-from my_research.features.build import build_preprocessor
+from my_research.features.build import build_preprocessor, preprocessor_kwargs
+
+# Модели, которые едят сырые признаки (в т.ч. pandas category) — препроцессор не нужен.
+RAW_FEATURE_MODELS = {"lgbm", "catboost", "xgboost", "histgb"}
 
 
-def build_model(cfg, params=None):
+def build_model(cfg, params=None, cat_features=None):
     """Оценщик из cfg.model; params переопределяют/дополняют model.params."""
     merged = dict(cfg.model.params)
     if params:
@@ -14,18 +24,27 @@ def build_model(cfg, params=None):
     name = cfg.model.name
     if name == "logreg":
         return LogisticRegression(**merged)
+    if name == "sgd":
+        return SGDClassifier(**merged)
     if name == "lgbm":
         return LGBMClassifier(**merged)
+    if name == "catboost":
+        if cat_features:
+            merged.setdefault("cat_features", list(cat_features))
+        return CatBoostClassifier(**merged)
+    if name == "xgboost":
+        return XGBClassifier(**merged)
+    if name == "histgb":
+        return HistGradientBoostingClassifier(**merged)
+    if name == "extra_trees":
+        return ExtraTreesClassifier(**merged)
+    if name == "random_forest":
+        return RandomForestClassifier(**merged)
     raise ValueError(f"Неизвестная модель: {name!r}")
 
 
 def build_preprocessor_from_cfg(cfg):
-    """Препроцессор под набор признаков."""
-    if cfg.model.name == "lgbm":
+    """Препроцессор под набор признаков; деревья на сырых признаках — None."""
+    if cfg.model.name in RAW_FEATURE_MODELS:
         return None
-    return build_preprocessor(
-        feature_set=cfg.features.name,
-        include_route=cfg.features.get("include_route", False),
-        include_year=cfg.features.get("include_year", False),
-        include_lags=cfg.features.get("include_lags", False),
-    )
+    return build_preprocessor(**preprocessor_kwargs(cfg))

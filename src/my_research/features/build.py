@@ -16,8 +16,11 @@ from my_research.features.lags import LAG_FEATURES, add_lag_features
 from my_research.features.route import add_route_features
 from my_research.features.temporal import add_temporal_features
 
-CYC_FEATURES = ["dep_hour", "weekday", "month", "day_of_year", "arr_hour"]
-CYC_PERIODS = (24, 7, 12, 365, 24)
+# Период циклического кодирования на каждый признак: один источник и списка, и периодов.
+CYC_PERIODS = {
+    "dep_hour": 24, "weekday": 7, "month": 12, "day_of_year": 365, "arr_hour": 24,
+}
+CYC_FEATURES = list(CYC_PERIODS)
 
 LOG_NUMERIC_FEATURES = ["DISTANCE", "CRS_ELAPSED_TIME", "planned_speed"]
 
@@ -41,11 +44,30 @@ ALL_FEATURES = (
 _LAG_SET = set(LAG_FEATURES)
 
 
+def frame_kwargs(cfg):
+    """Аргументы build_feature_frame из конфига — единственное место с дефолтами флагов."""
+    return {
+        "feature_set": cfg.features.name,
+        "include_lags": cfg.features.get("include_lags", False),
+    }
+
+
+def preprocessor_kwargs(cfg):
+    """Аргументы build_preprocessor из конфига; флаги совпадают с frame_kwargs."""
+    return {
+        "feature_set": cfg.features.name,
+        "include_route": cfg.features.get("include_route", False),
+        "include_year": cfg.features.get("include_year", False),
+        "include_lags": cfg.features.get("include_lags", False),
+    }
+
+
 def build_feature_frame(df, feature_set="full", include_lags=False):
     """Готовый к модели фрейм признаков.
-        - 'full' — все признаки
-        - 'baseline' — базовый набор из EDA
-        - include_lags — добавить лаг-признаки
+
+    - 'full' — все признаки
+    - 'baseline' — базовый набор из EDA
+    - include_lags — добавить лаг-признаки
     """
     if feature_set == "full":
         out = add_route_features(add_temporal_features(df))
@@ -85,7 +107,7 @@ def build_preprocessor(feature_set="full", include_route=False,
 
     return ColumnTransformer(
         [
-            ("cyc", cyc_transformer(CYC_PERIODS), CYC_FEATURES),
+            ("cyc", cyc_transformer(tuple(CYC_PERIODS[c] for c in CYC_FEATURES)), CYC_FEATURES),
             (
                 "num_log",
                 Pipeline([

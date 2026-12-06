@@ -1,0 +1,10 @@
+name: catboost
+params:
+  iterations: 500
+  learning_rate: 0.1
+  depth: 6
+  loss_function: Logloss
+  verbose: false
+  allow_writing_files: false
+  random_seed: ${experiment.seed}
+  thread_count: -1

@@ -1,0 +1,9 @@
+# Единый конфиг слоя признаков (подключается как `- features` в config.yaml).
+# Набор выбирается полем name:
+#   full     — все до-вылетные признаки (флаги ниже)
+#   baseline — hour/weekday/month/DISTANCE/AIRLINE_CODE из EDA
+features:
+  name: full
+  include_route: false
+  include_year: false
+  include_lags: true
