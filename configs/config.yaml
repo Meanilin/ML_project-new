@@ -1,6 +1,6 @@
 defaults:
   - data: flights
-  - features: full
+  - features
   - model: logreg
   - _self_
 

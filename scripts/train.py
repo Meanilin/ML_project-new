@@ -34,6 +34,7 @@ from my_research.features.build import (
     CATEGORICAL_FEATURES,
     HIGH_CARDINALITY_FEATURES,
     build_feature_frame,
+    frame_kwargs,
 )
 from my_research.models import build_model, build_preprocessor_from_cfg
 from my_research.utils.tracking import flatten_params, setup_mlflow
@@ -123,7 +124,7 @@ def main(cfg):
     )
     print(f"рейсов: {len(flown):,}, доля задержанных {flown.delayed.mean():.3f}")
 
-    X = build_feature_frame(flown, cfg.features.name, cfg.features.get("include_lags", False))
+    X = build_feature_frame(flown, **frame_kwargs(cfg))
     y = flown["delayed"].to_numpy()
 
     if build_preprocessor_from_cfg(cfg) is None:

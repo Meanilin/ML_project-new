@@ -22,6 +22,7 @@ from my_research.features.build import (
     CATEGORICAL_FEATURES,
     HIGH_CARDINALITY_FEATURES,
     build_feature_frame,
+    frame_kwargs,
 )
 from my_research.utils.tracking import setup_mlflow
 
@@ -40,7 +41,7 @@ def main(cfg):
     flown = prepare_flights(
         Path(cfg.paths.raw) / cfg.data.raw_file, cfg.data.delay_threshold_min
     )
-    X = build_feature_frame(flown, cfg.features.name, cfg.features.get("include_lags", False))
+    X = build_feature_frame(flown, **frame_kwargs(cfg))
     test = (flown.FL_DATE >= cfg.data.test_split_date).to_numpy()
     X, y = X[test], flown["delayed"].to_numpy()[test]
 
