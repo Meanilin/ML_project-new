@@ -1,0 +1,12 @@
+name: xgboost
+params:
+  n_estimators: 500
+  learning_rate: 0.1
+  max_depth: 6
+  subsample: 0.9
+  colsample_bytree: 0.9
+  tree_method: hist
+  enable_categorical: true
+  n_jobs: -1
+  verbosity: 0
+  random_state: ${experiment.seed}

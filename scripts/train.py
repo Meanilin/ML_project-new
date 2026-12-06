@@ -42,10 +42,10 @@ from my_research.utils.tracking import flatten_params, setup_mlflow
 CAT_COLS = set(CATEGORICAL_FEATURES + HIGH_CARDINALITY_FEATURES)
 
 
-def make_estimator(cfg, params=None):
+def make_estimator(cfg, params=None, cat_features=None):
     """Пайплайн с препроцессором для линейных, сырая модель для деревьев."""
     preprocessor = build_preprocessor_from_cfg(cfg)
-    model = build_model(cfg, params)
+    model = build_model(cfg, params, cat_features=cat_features)
     if preprocessor is None:
         return model
     return Pipeline([("prep", preprocessor), ("clf", model)])
@@ -77,13 +77,13 @@ def subsample_mask(mask, n, seed):
     return mask & thin
 
 
-def run_cv(cfg, params, X_tr, y_tr, dates_tr, folds, n_sub):
+def run_cv(cfg, params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features=None):
     """CV по фолдам; возвращает отчёт по фолдам и out-of-fold прогнозы."""
     oof_proba, oof_y, fold_report = [], [], []
     for i, (v_start, v_end) in enumerate(folds, 1):
         tr = subsample_mask(dates_tr < v_start, n_sub, cfg.experiment.seed + i)
         va = (dates_tr >= v_start) & (dates_tr < v_end)
-        estimator = make_estimator(cfg, params)
+        estimator = make_estimator(cfg, params, cat_features=cat_features)
         estimator.fit(X_tr[tr], y_tr[tr])
         proba = estimator.predict_proba(X_tr[va])[:, 1]
         oof_proba.append(proba)
@@ -127,7 +127,9 @@ def main(cfg):
     X = build_feature_frame(flown, **frame_kwargs(cfg))
     y = flown["delayed"].to_numpy()
 
-    if build_preprocessor_from_cfg(cfg) is None:
+    raw_features = build_preprocessor_from_cfg(cfg) is None
+    cat_features = sorted(CAT_COLS & set(X.columns)) if raw_features else None
+    if raw_features:
         for c in CAT_COLS & set(X.columns):
             X[c] = X[c].astype("category")
 
@@ -150,7 +152,7 @@ def main(cfg):
 
         def objective(trial):
             params = suggest_params(trial, search_cfg)
-            fold_report, _, _ = run_cv(cfg, params, X_tr, y_tr, dates_tr, folds, n_sub)
+            fold_report, _, _ = run_cv(cfg, params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features)
             value = float(np.mean([f["roc_auc"] for f in fold_report]))
             print(f"  trial {trial.number}: cv roc_auc={value:.4f} | {params}")
             return value
@@ -163,7 +165,7 @@ def main(cfg):
         best_params = dict(study.best_params)
         print(f"лучшие параметры: {best_params} (cv roc_auc={study.best_value:.4f})")
 
-    fold_report, proba_oof, y_oof = run_cv(cfg, best_params, X_tr, y_tr, dates_tr, folds, n_sub)
+    fold_report, proba_oof, y_oof = run_cv(cfg, best_params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features)
 
     # порог подбираем на out-of-fold прогнозах — все они вне обучения своих моделей
     thresholds = np.linspace(0.05, 0.95, 181)
@@ -190,7 +192,7 @@ def main(cfg):
 
     # финальная модель — на всём train-периоде
     final = subsample_mask(np.ones(len(y_tr), dtype=bool), n_sub, cfg.experiment.seed)
-    estimator = make_estimator(cfg, best_params)
+    estimator = make_estimator(cfg, best_params, cat_features=cat_features)
     estimator.fit(X_tr[final], y_tr[final])
 
     out_dir = Path(cfg.paths.outputs) / cfg.experiment.name
