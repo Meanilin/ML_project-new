@@ -6,13 +6,16 @@ from sklearn.linear_model import LogisticRegression
 from my_research.features.build import build_preprocessor
 
 
-def build_model(cfg):
+def build_model(cfg, params=None):
+    """Оценщик из cfg.model; params переопределяют/дополняют model.params."""
+    merged = dict(cfg.model.params)
+    if params:
+        merged.update(params)
     name = cfg.model.name
-    params = dict(cfg.model.params)
     if name == "logreg":
-        return LogisticRegression(**params)
+        return LogisticRegression(**merged)
     if name == "lgbm":
-        return LGBMClassifier(**params)
+        return LGBMClassifier(**merged)
     raise ValueError(f"Неизвестная модель: {name!r}")
 
 

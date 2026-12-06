@@ -4,14 +4,15 @@
     1) данные делятся по времени: train до data.test_split_date, test после;
     2) признаки строятся сразу на всём фрейме — преобразования не «обучаются»
        на данных, а лаги используют только прошлое каждого рейса (утечки нет);
-    3) внутри train-периода — expanding window по validation.*;
+    3) при tuning.enabled optuna подбирает гиперпараметры по среднему ROC-AUC
+       тех же фолдов; пространство поиска — секция search в model/*.yaml;
     4) порог F1 подбирается на out-of-fold прогнозах, не на test;
     5) финальная модель учится на всём train-периоде; единственная оценка на
        test — scripts/evaluate.py.
 
 Запуск из корня проекта:
     uv run scripts/train.py
-    uv run scripts/train.py model=lgbm
+    uv run scripts/train.py model=lgbm tuning.enabled=true tuning.n_trials=20
     uv run scripts/train.py data.train_subsample=1000000
 """
 
@@ -22,6 +23,7 @@ import hydra
 import joblib
 import mlflow
 import numpy as np
+import optuna
 import pandas as pd
 from omegaconf import OmegaConf
 from sklearn.metrics import average_precision_score, f1_score, roc_auc_score
@@ -39,12 +41,13 @@ from my_research.utils.tracking import flatten_params, setup_mlflow
 CAT_COLS = set(CATEGORICAL_FEATURES + HIGH_CARDINALITY_FEATURES)
 
 
-def make_estimator(cfg):
+def make_estimator(cfg, params=None):
     """Пайплайн с препроцессором для линейных, сырая модель для деревьев."""
     preprocessor = build_preprocessor_from_cfg(cfg)
+    model = build_model(cfg, params)
     if preprocessor is None:
-        return build_model(cfg)
-    return Pipeline([("prep", preprocessor), ("clf", build_model(cfg))])
+        return model
+    return Pipeline([("prep", preprocessor), ("clf", model)])
 
 
 def expanding_folds(dates, cfg):
@@ -73,6 +76,46 @@ def subsample_mask(mask, n, seed):
     return mask & thin
 
 
+def run_cv(cfg, params, X_tr, y_tr, dates_tr, folds, n_sub):
+    """CV по фолдам; возвращает отчёт по фолдам и out-of-fold прогнозы."""
+    oof_proba, oof_y, fold_report = [], [], []
+    for i, (v_start, v_end) in enumerate(folds, 1):
+        tr = subsample_mask(dates_tr < v_start, n_sub, cfg.experiment.seed + i)
+        va = (dates_tr >= v_start) & (dates_tr < v_end)
+        estimator = make_estimator(cfg, params)
+        estimator.fit(X_tr[tr], y_tr[tr])
+        proba = estimator.predict_proba(X_tr[va])[:, 1]
+        oof_proba.append(proba)
+        oof_y.append(y_tr[va])
+        fold_report.append({
+            "valid": f"{v_start:%Y-%m}..{v_end:%Y-%m}",
+            "n_valid": int(va.sum()),
+            "roc_auc": round(roc_auc_score(y_tr[va], proba), 4),
+            "pr_auc": round(average_precision_score(y_tr[va], proba), 4),
+        })
+        print(f"fold {i}/{len(folds)} {fold_report[-1]['valid']}: "
+              f"roc_auc={fold_report[-1]['roc_auc']}, pr_auc={fold_report[-1]['pr_auc']}")
+    return fold_report, np.concatenate(oof_proba), np.concatenate(oof_y)
+
+
+def suggest_params(trial, search_cfg):
+    """Пробует параметры из пространства поиска: type=categorical|int|float (+log)."""
+    params = {}
+    for name, spec in search_cfg.items():
+        kind = spec["type"]
+        if kind == "categorical":
+            params[name] = trial.suggest_categorical(name, list(spec["choices"]))
+        elif kind == "int":
+            params[name] = trial.suggest_int(name, spec["low"], spec["high"],
+                                             log=bool(spec.get("log", False)))
+        elif kind == "float":
+            params[name] = trial.suggest_float(name, spec["low"], spec["high"],
+                                               log=bool(spec.get("log", False)))
+        else:
+            raise ValueError(f"Неизвестный тип поиска: {kind!r}")
+    return params
+
+
 @hydra.main(config_path="../configs", config_name="config", version_base="1.3")
 def main(cfg):
     flown = prepare_flights(
@@ -96,27 +139,32 @@ def main(cfg):
     n_sub = cfg.data.train_subsample
     folds = expanding_folds(dates_tr, cfg)
 
-    oof_proba, oof_y, fold_report = [], [], []
-    for i, (v_start, v_end) in enumerate(folds, 1):
-        tr = subsample_mask(dates_tr < v_start, n_sub, cfg.experiment.seed + i)
-        va = (dates_tr >= v_start) & (dates_tr < v_end)
-        estimator = make_estimator(cfg)
-        estimator.fit(X_tr[tr], y_tr[tr])
-        proba = estimator.predict_proba(X_tr[va])[:, 1]
-        oof_proba.append(proba)
-        oof_y.append(y_tr[va])
-        fold_report.append({
-            "valid": f"{v_start:%Y-%m}..{v_end:%Y-%m}",
-            "n_valid": int(va.sum()),
-            "roc_auc": round(roc_auc_score(y_tr[va], proba), 4),
-            "pr_auc": round(average_precision_score(y_tr[va], proba), 4),
-        })
-        print(f"fold {i}/{len(folds)} {fold_report[-1]['valid']}: "
-              f"roc_auc={fold_report[-1]['roc_auc']}, pr_auc={fold_report[-1]['pr_auc']}")
+    # подбор гиперпараметров: критерий — средний ROC-AUC тех же фолдов
+    best_params = None
+    if cfg.tuning.enabled:
+        search_cfg = cfg.model.get("search")
+        if not search_cfg:
+            raise ValueError("tuning.enabled=true, а у модели нет секции search")
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+        def objective(trial):
+            params = suggest_params(trial, search_cfg)
+            fold_report, _, _ = run_cv(cfg, params, X_tr, y_tr, dates_tr, folds, n_sub)
+            value = float(np.mean([f["roc_auc"] for f in fold_report]))
+            print(f"  trial {trial.number}: cv roc_auc={value:.4f} | {params}")
+            return value
+
+        study = optuna.create_study(
+            direction="maximize",
+            sampler=optuna.samplers.TPESampler(seed=cfg.experiment.seed),
+        )
+        study.optimize(objective, n_trials=cfg.tuning.n_trials)
+        best_params = dict(study.best_params)
+        print(f"лучшие параметры: {best_params} (cv roc_auc={study.best_value:.4f})")
+
+    fold_report, proba_oof, y_oof = run_cv(cfg, best_params, X_tr, y_tr, dates_tr, folds, n_sub)
 
     # порог подбираем на out-of-fold прогнозах — все они вне обучения своих моделей
-    proba_oof = np.concatenate(oof_proba)
-    y_oof = np.concatenate(oof_y)
     thresholds = np.linspace(0.05, 0.95, 181)
     f1 = [f1_score(y_oof, (proba_oof >= t).astype(int), zero_division=0) for t in thresholds]
     threshold = round(float(thresholds[int(np.argmax(f1))]), 2)
@@ -132,10 +180,16 @@ def main(cfg):
         "cv": cv,
         "oof": {"threshold": threshold, "f1": round(max(f1), 4)},
     }
+    if best_params:
+        metrics["tuning"] = {
+            "n_trials": cfg.tuning.n_trials,
+            "best_params": best_params,
+            "best_cv_roc_auc": round(float(study.best_value), 4),
+        }
 
     # финальная модель — на всём train-периоде
     final = subsample_mask(np.ones(len(y_tr), dtype=bool), n_sub, cfg.experiment.seed)
-    estimator = make_estimator(cfg)
+    estimator = make_estimator(cfg, best_params)
     estimator.fit(X_tr[final], y_tr[final])
 
     out_dir = Path(cfg.paths.outputs) / cfg.experiment.name
@@ -143,10 +197,15 @@ def main(cfg):
     joblib.dump(estimator, out_dir / "model.joblib")
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
     (out_dir / "config.yaml").write_text(OmegaConf.to_yaml(cfg, resolve=True))
+    if best_params:
+        (out_dir / "best_params.yaml").write_text(OmegaConf.to_yaml(OmegaConf.create(best_params)))
 
     setup_mlflow(cfg)
     with mlflow.start_run(run_name=cfg.experiment.name):
-        mlflow.log_params(flatten_params(cfg))
+        log_data = {**flatten_params(cfg)}
+        if best_params:
+            log_data.update({f"tuned_{k}": v for k, v in best_params.items()})
+        mlflow.log_params(log_data)
         mlflow.log_metrics({
             **{f"fold_{i}_{m}": f[m] for i, f in enumerate(fold_report, 1)
                for m in ("roc_auc", "pr_auc")},
@@ -154,8 +213,12 @@ def main(cfg):
             "oof_f1": metrics["oof"]["f1"],
             "oof_threshold": threshold,
         })
-        for name in ("model.joblib", "metrics.json", "config.yaml"):
-            mlflow.log_artifact(str(out_dir / name))
+        if best_params:
+            mlflow.log_metric("tuned_best_cv_roc_auc", metrics["tuning"]["best_cv_roc_auc"])
+        for name in ("model.joblib", "metrics.json", "config.yaml", "best_params.yaml"):
+            p = out_dir / name
+            if p.exists():
+                mlflow.log_artifact(str(p))
 
     print(json.dumps(metrics, indent=2))
     print(f"сохранено: {out_dir}; оценка на test — scripts/evaluate.py")

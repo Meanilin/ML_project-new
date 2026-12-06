@@ -18,6 +18,10 @@ validation:
   initial_train_months: 12   # минимальный train до первого фолда
   step_months: 6             # окно валидации — полгода (expanding window)
 
+tuning:
+  enabled: false             # подбор гиперпараметров optuna по CV
+  n_trials: 20
+
 mlflow:
   tracking_uri: sqlite:///${paths.outputs}/mlflow.db
   experiment: flights-delay

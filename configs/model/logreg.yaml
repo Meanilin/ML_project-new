@@ -3,3 +3,5 @@ params:
   C: 1.0
   max_iter: 1000
   class_weight: null
+search:
+  C: {type: float, low: 0.01, high: 100.0, log: true}
