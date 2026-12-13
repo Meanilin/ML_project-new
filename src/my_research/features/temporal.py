@@ -2,12 +2,17 @@
 
 import pandas as pd
 
+# L7: календарные расширения (за флагом include_calendar в build.py).
+CALENDAR_FEATURES = ["week_of_year", "quarter", "dep_hour_weekday"]
+CALENDAR_NUMERIC_FEATURES = ["week_of_year", "quarter"]
+CALENDAR_CATEGORICAL_FEATURES = ["dep_hour_weekday"]
+
 
 def _hhmm_to_minutes(s):
     return (s // 100) * 60 + (s % 100)
 
 
-def add_temporal_features(df):
+def add_temporal_features(df, include_calendar=False):
     """Календарь и плановые времена вылета/прилёта."""
     out = df.copy()
     fl_date = pd.to_datetime(out["FL_DATE"])
@@ -27,5 +32,11 @@ def add_temporal_features(df):
     out["arr_hour"] = (arr_minutes // 60) % 24
     out["arr_minute"] = arr_minutes % 60
     out["arr_minutes"] = arr_minutes
-    out["is_overnight"] = (arr_minutes < out["dep_minutes"]).astype(int)
+    out["is_overnight"] = (out["dep_minutes"] > arr_minutes).astype(int)
+    if include_calendar:
+        out["week_of_year"] = fl_date.dt.isocalendar().week.astype(int)
+        out["quarter"] = fl_date.dt.quarter
+        out["dep_hour_weekday"] = (
+            out["dep_hour"].astype(str) + "_" + out["weekday"].astype(str)
+        )
     return out
