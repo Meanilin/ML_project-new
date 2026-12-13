@@ -8,3 +8,8 @@ params:
   allow_writing_files: false
   random_seed: ${experiment.seed}
   thread_count: -1
+# iterations фиксированы (стоимость фолда на 30M высокая), тюним скорость/глубину/регуляризацию
+search:
+  learning_rate: {type: float, low: 0.02, high: 0.3, log: true}
+  depth: {type: int, low: 4, high: 10}
+  l2_leaf_reg: {type: float, low: 1.0, high: 10.0, log: true}

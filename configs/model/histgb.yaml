@@ -7,3 +7,9 @@ params:
   l2_regularization: 0.0
   early_stopping: false
   random_state: ${experiment.seed}
+# max_iter фиксирован; max_leaf_nodes <= 255 — лимит sklearn на категории
+search:
+  learning_rate: {type: float, low: 0.02, high: 0.3, log: true}
+  max_leaf_nodes: {type: int, low: 15, high: 255, log: true}
+  min_samples_leaf: {type: int, low: 5, high: 100, log: true}
+  l2_regularization: {type: float, low: 0.0, high: 10.0}

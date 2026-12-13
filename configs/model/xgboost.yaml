@@ -10,3 +10,11 @@ params:
   n_jobs: -1
   verbosity: 0
   random_state: ${experiment.seed}
+# n_estimators фиксированы; scale_pos_weight не в поиске — асимметрию ошибок
+# закрывает порог из OOF (см. EXPERIMENT_PLAN.md, абляция A4)
+search:
+  learning_rate: {type: float, low: 0.02, high: 0.3, log: true}
+  max_depth: {type: int, low: 3, high: 10}
+  min_child_weight: {type: int, low: 1, high: 50, log: true}
+  subsample: {type: float, low: 0.6, high: 1.0}
+  colsample_bytree: {type: float, low: 0.6, high: 1.0}
