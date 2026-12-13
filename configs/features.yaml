@@ -7,3 +7,12 @@ features:
   include_route: false
   include_year: false
   include_lags: true
+  # Семейства L1–L8 (outputs/feature_research/coverage_tree.md); дефолт false = L0.
+  include_short_lags: false       # L1
+  include_long_lags: false        # L2
+  include_route_lags: false       # L3
+  include_seasonal_lags: false    # L4
+  include_dest_congestion: false  # L5
+  include_relations: false        # L6
+  include_calendar: false         # L7
+  include_oof_encoding: false     # L8

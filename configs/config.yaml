@@ -22,6 +22,13 @@ tuning:
   enabled: false             # подбор гиперпараметров optuna по CV
   n_trials: 20
 
+threshold:
+  # Порог по OOF в train.py (my_research.metrics.select_threshold).
+  # f1 — прежнее правило; f05 — внедрено по metric_research (FP дороже FN);
+  # cost — минимум fp_cost_ratio*FP + FN; prec50/fixed05 — см. metrics.py.
+  policy: f05
+  fp_cost_ratio: 2.0          # цена FP в единицах цены FN, только для policy=cost
+
 mlflow:
   tracking_uri: sqlite:///${paths.outputs}/mlflow.db
   experiment: flights-delay

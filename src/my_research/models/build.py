@@ -10,10 +10,17 @@ from sklearn.ensemble import (
 from sklearn.linear_model import LogisticRegression, SGDClassifier
 from xgboost import XGBClassifier
 
-from my_research.features.build import build_preprocessor, preprocessor_kwargs
+from my_research.features.build import (
+    PairTargetEncoder,
+    build_preprocessor,
+    preprocessor_kwargs,
+)
 
 # Модели, которые едят сырые признаки (в т.ч. pandas category) — препроцессор не нужен.
 RAW_FEATURE_MODELS = {"lgbm", "catboost", "xgboost", "histgb"}
+
+# HistGradientBoosting (sklearn) не берёт категориальные признаки с кардинальностью > 255.
+LIMITED_CARDINALITY_MODELS = {"histgb"}
 
 
 def build_model(cfg, params=None, cat_features=None):
@@ -44,7 +51,13 @@ def build_model(cfg, params=None, cat_features=None):
 
 
 def build_preprocessor_from_cfg(cfg):
-    """Препроцессор под набор признаков; деревья на сырых признаках — None."""
+    """Препроцессор под набор признаков; деревья на сырых признаках — None.
+
+    Исключение: L8 на сырой модели — только PairTargetEncoder (fit на
+    train-фолде, transform добавляет te_* колонки, остальное пропускает).
+    """
     if cfg.model.name in RAW_FEATURE_MODELS:
+        if cfg.features.get("include_oof_encoding", False):
+            return PairTargetEncoder()
         return None
     return build_preprocessor(**preprocessor_kwargs(cfg))

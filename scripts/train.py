@@ -26,7 +26,7 @@ import numpy as np
 import optuna
 import pandas as pd
 from omegaconf import OmegaConf
-from sklearn.metrics import average_precision_score, f1_score, roc_auc_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.pipeline import Pipeline
 
 from my_research.data.flights import prepare_flights
@@ -36,7 +36,12 @@ from my_research.features.build import (
     build_feature_frame,
     frame_kwargs,
 )
-from my_research.models import build_model, build_preprocessor_from_cfg
+from my_research.metrics import policy_report, select_threshold
+from my_research.models import (
+    LIMITED_CARDINALITY_MODELS,
+    build_model,
+    build_preprocessor_from_cfg,
+)
 from my_research.utils.tracking import flatten_params, setup_mlflow
 
 CAT_COLS = set(CATEGORICAL_FEATURES + HIGH_CARDINALITY_FEATURES)
@@ -132,6 +137,10 @@ def main(cfg):
     if raw_features:
         for c in CAT_COLS & set(X.columns):
             X[c] = X[c].astype("category")
+    if cfg.model.name in LIMITED_CARDINALITY_MODELS:
+        drop = list(HIGH_CARDINALITY_FEATURES & set(X.columns))
+        X = X.drop(columns=drop)
+        cat_features = [c for c in cat_features if c not in drop]
 
     test = (flown.FL_DATE >= cfg.data.test_split_date).to_numpy()
     X_tr, y_tr = X[~test], y[~test]
@@ -171,10 +180,18 @@ def main(cfg):
         cfg, best_params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features
     )
 
-    # порог подбираем на out-of-fold прогнозах — все они вне обучения своих моделей
-    thresholds = np.linspace(0.05, 0.95, 181)
-    f1 = [f1_score(y_oof, (proba_oof >= t).astype(int), zero_division=0) for t in thresholds]
-    threshold = round(float(thresholds[int(np.argmax(f1))]), 2)
+    # порог подбираем на out-of-fold прогнозах политикой из конфига
+    # (см. outputs/metric_research/report.md); все OOF вне обучения своих моделей
+    threshold_cfg = cfg.get("threshold", {})
+    threshold_policy = threshold_cfg.get("policy", "f1")
+    threshold = round(
+        select_threshold(
+            proba_oof, y_oof, threshold_policy,
+            float(threshold_cfg.get("fp_cost_ratio", 2.0)),
+        ),
+        2,
+    )
+    oof_report = policy_report(proba_oof, y_oof, threshold)
 
     cv = {
         "roc_auc_mean": round(float(np.mean([f["roc_auc"] for f in fold_report])), 4),
@@ -185,7 +202,14 @@ def main(cfg):
     metrics = {
         "folds": fold_report,
         "cv": cv,
-        "oof": {"threshold": threshold, "f1": round(max(f1), 4)},
+        "oof": {
+            "threshold": threshold,
+            "policy": threshold_policy,
+            "f1": oof_report["f1"],
+            "precision": oof_report["precision"],
+            "recall": oof_report["recall"],
+            "cost_per_1000": oof_report["cost_per_1000"],
+        },
     }
     if best_params:
         metrics["tuning"] = {
