@@ -16,3 +16,6 @@ features:
   include_relations: false        # L6
   include_calendar: false         # L7
   include_oof_encoding: false     # L8
+  include_origin_congestion: false  # L9: плановые вылеты/прилёты в ORIGIN ±60 мин
+  include_flight_history: false    # L10: история номера рейса (AIRLINE_CODE+FL_NUMBER)
+  include_holidays: false          # L11: федеральные праздники США (правило-вычислимые)

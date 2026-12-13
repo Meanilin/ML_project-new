@@ -3,7 +3,7 @@
 Дубликаты не тянем: AIRLINE / AIRLINE_DOT / DOT_CODE эквивалентны AIRLINE_CODE,
 а всё, что происходит во время и после рейса, вырезается ещё в data.flights.
 
-Семейства L1–L8 (outputs/feature_research/coverage_tree.md) — за флагами;
+Семейства L1–L11 (outputs/feature_research/coverage_tree.md) — за флагами;
 при всех флагах False набор совпадает с L0. L8 (OOF target-encoding) не
 материализуется во фрейме: трансформер fit только на train-фолде.
 """
@@ -19,6 +19,7 @@ from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardSc
 
 from my_research.features.cyclical import cyc_transformer
 from my_research.features.lags import (
+    FLIGHT_LAG_FEATURES,
     LAG_FEATURES,
     LONG_LAG_FEATURES,
     ROUTE_LAG_FEATURES,
@@ -28,16 +29,19 @@ from my_research.features.lags import (
 )
 from my_research.features.route import (
     DEST_CONGESTION_FEATURES,
+    ORIGIN_CONGESTION_FEATURES,
     RELATION_CATEGORICAL_FEATURES,
     RELATION_FEATURES,
     RELATION_NUMERIC_FEATURES,
     add_dest_congestion,
+    add_origin_congestion,
     add_route_features,
 )
 from my_research.features.temporal import (
     CALENDAR_CATEGORICAL_FEATURES,
     CALENDAR_FEATURES,
     CALENDAR_NUMERIC_FEATURES,
+    HOLIDAY_FEATURES,
     add_temporal_features,
 )
 
@@ -68,7 +72,7 @@ ALL_FEATURES = (
 )
 _LAG_SET = set(LAG_FEATURES)
 
-# Семейства L1–L7: колонки фрейма по флагам (порядок детерминирован).
+# Семейства L1–L7, L9–L11: колонки фрейма по флагам (порядок детерминирован).
 FAMILY_FEATURES = {
     "include_short_lags": SHORT_LAG_FEATURES,
     "include_long_lags": LONG_LAG_FEATURES,
@@ -77,10 +81,14 @@ FAMILY_FEATURES = {
     "include_dest_congestion": DEST_CONGESTION_FEATURES,
     "include_relations": RELATION_FEATURES,
     "include_calendar": CALENDAR_FEATURES,
+    "include_origin_congestion": ORIGIN_CONGESTION_FEATURES,
+    "include_flight_history": FLIGHT_LAG_FEATURES,
+    "include_holidays": HOLIDAY_FEATURES,
 }
 LAG_FAMILY_FLAGS = (
     "include_short_lags", "include_long_lags",
     "include_route_lags", "include_seasonal_lags",
+    "include_flight_history",
 )
 
 # L8: пары ключей и выходной колонки OOF target-encoding.
@@ -175,6 +183,9 @@ def _flag_kwargs(cfg):
         "include_dest_congestion": bool(cfg.features.get("include_dest_congestion", False)),
         "include_relations": bool(cfg.features.get("include_relations", False)),
         "include_calendar": bool(cfg.features.get("include_calendar", False)),
+        "include_origin_congestion": bool(cfg.features.get("include_origin_congestion", False)),
+        "include_flight_history": bool(cfg.features.get("include_flight_history", False)),
+        "include_holidays": bool(cfg.features.get("include_holidays", False)),
         "include_oof_encoding": bool(cfg.features.get("include_oof_encoding", False)),
     }
 
@@ -203,28 +214,36 @@ def build_feature_frame(df, feature_set="full", include_lags=False,
                         include_short_lags=False, include_long_lags=False,
                         include_route_lags=False, include_seasonal_lags=False,
                         include_dest_congestion=False, include_relations=False,
-                        include_calendar=False, include_oof_encoding=False):
+                        include_calendar=False, include_oof_encoding=False,
+                        include_origin_congestion=False, include_flight_history=False,
+                        include_holidays=False):
     """Готовый к модели фрейм признаков.
 
     - 'full' — все признаки
     - 'baseline' — базовый набор из EDA
     - include_lags — добавить базовые лаг-признаки L0
     - include_*_lags / include_dest_congestion / include_relations /
-      include_calendar — семейства L1–L7 (их лаг-колонки строятся и при
-      include_lags=False, для контроля в feature_research)
+      include_calendar — семейства L1–L7; include_origin_congestion /
+      include_flight_history / include_holidays — L9–L11 (лаг-колонки
+      строятся и при include_lags=False, для контроля в feature_research)
     - include_oof_encoding — L8: колонок во фрейме нет, их добавляет
       PairTargetEncoder внутри препроцессора/пайплайна на train-фолде
     """
     if feature_set == "full":
-        out = add_temporal_features(df, include_calendar=include_calendar)
+        out = add_temporal_features(
+            df, include_calendar=include_calendar, include_holidays=include_holidays
+        )
         out = add_route_features(out, include_relations=include_relations)
         if include_dest_congestion:
             out = add_dest_congestion(out)
+        if include_origin_congestion:
+            out = add_origin_congestion(out)
         lag_flags = {
             "include_short_lags": include_short_lags,
             "include_long_lags": include_long_lags,
             "include_route_lags": include_route_lags,
             "include_seasonal_lags": include_seasonal_lags,
+            "include_flight_history": include_flight_history,
         }
         if include_lags or any(lag_flags.values()):
             out = add_lag_features(
@@ -233,6 +252,7 @@ def build_feature_frame(df, feature_set="full", include_lags=False,
                 include_long_lags=include_long_lags,
                 include_route_lags=include_route_lags,
                 include_seasonal_lags=include_seasonal_lags,
+                include_flight_history=include_flight_history,
             )
         cols = list(ALL_FEATURES) if include_lags else [
             c for c in ALL_FEATURES if c not in _LAG_SET
@@ -245,6 +265,9 @@ def build_feature_frame(df, feature_set="full", include_lags=False,
             "include_dest_congestion": include_dest_congestion,
             "include_relations": include_relations,
             "include_calendar": include_calendar,
+            "include_origin_congestion": include_origin_congestion,
+            "include_flight_history": include_flight_history,
+            "include_holidays": include_holidays,
         }
         for flag, feats in FAMILY_FEATURES.items():
             if enabled[flag]:
@@ -267,7 +290,9 @@ def build_preprocessor(feature_set="full", include_route=False,
                        include_short_lags=False, include_long_lags=False,
                        include_route_lags=False, include_seasonal_lags=False,
                        include_dest_congestion=False, include_relations=False,
-                       include_calendar=False, include_oof_encoding=False):
+                       include_calendar=False, include_oof_encoding=False,
+                       include_origin_congestion=False, include_flight_history=False,
+                       include_holidays=False):
     """Препроцессор для линейных моделей; флаги должны совпадать с build_feature_frame."""
     if feature_set == "baseline":
         return ColumnTransformer([
@@ -287,15 +312,20 @@ def build_preprocessor(feature_set="full", include_route=False,
         LONG_LAG_FEATURES if include_long_lags else [],
         ROUTE_LAG_FEATURES if include_route_lags else [],
         SEASONAL_LAG_FEATURES if include_seasonal_lags else [],
+        FLIGHT_LAG_FEATURES if include_flight_history else [],
     ]
     for feats in fam_lags:
         plain_num = plain_num + feats
     if include_dest_congestion:
         plain_num = plain_num + DEST_CONGESTION_FEATURES
+    if include_origin_congestion:
+        plain_num = plain_num + ORIGIN_CONGESTION_FEATURES
     if include_relations:
         plain_num = plain_num + RELATION_NUMERIC_FEATURES
     if include_calendar:
         plain_num = plain_num + CALENDAR_NUMERIC_FEATURES
+    if include_holidays:
+        plain_num = plain_num + HOLIDAY_FEATURES
     if include_oof_encoding:
         plain_num = plain_num + OOF_FEATURES
     cats = CATEGORICAL_FEATURES + (HIGH_CARDINALITY_FEATURES if include_route else [])
@@ -343,7 +373,9 @@ __all__ = [
     "CYC_PERIODS",
     "DEST_CONGESTION_FEATURES",
     "FAMILY_FEATURES",
+    "FLIGHT_LAG_FEATURES",
     "HIGH_CARDINALITY_FEATURES",
+    "HOLIDAY_FEATURES",
     "LAG_FAMILY_FLAGS",
     "LAG_FEATURES",
     "LOG_NUMERIC_FEATURES",
@@ -352,6 +384,7 @@ __all__ = [
     "OOF_FEATURES",
     "OOF_FEATURE_BY_KEY",
     "OOF_KEYS",
+    "ORIGIN_CONGESTION_FEATURES",
     "PairTargetEncoder",
     "RELATION_CATEGORICAL_FEATURES",
     "RELATION_FEATURES",

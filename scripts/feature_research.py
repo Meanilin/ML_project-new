@@ -1,4 +1,4 @@
-"""Харнесс исследования семейств признаков L1–L8 (add-one к L0).
+"""Харнесс исследования семейств признаков L1–L11 (add-one к L0).
 
 Переиспользует prepare_flights, build_feature_frame, build_preprocessor
 (через make_estimator/build_preprocessor_from_cfg), expanding_folds и run_cv
@@ -56,11 +56,15 @@ FAMILIES = {
     "L6_relations": "include_relations",
     "L7_calendar": "include_calendar",
     "L8_oof": "include_oof_encoding",
+    "L9_origin_congestion": "include_origin_congestion",
+    "L10_flight_history": "include_flight_history",
+    "L11_holidays": "include_holidays",
 }
 FRAME_FLAGS = [
     "include_short_lags", "include_long_lags", "include_route_lags",
     "include_seasonal_lags", "include_dest_congestion",
     "include_relations", "include_calendar",
+    "include_origin_congestion", "include_flight_history", "include_holidays",
 ]
 CAT_COLS = set(
     CATEGORICAL_FEATURES + HIGH_CARDINALITY_FEATURES
@@ -276,7 +280,7 @@ def write_report(results):
     verdicts = verdicts_for(results)
     models = sorted({m for fam in verdicts for m in results.get(fam, {})})
     lines = [
-        "# Feature research: эффект семейств L1–L8 на прогноз задержки",
+        "# Feature research: эффект семейств L1–L11 на прогноз задержки",
         "",
         "Протокол: add-one к L0, expanding folds `validation.*`, primary PR-AUC",
         f"по фолдам; фолды: {results.get('protocol', {}).get('folds', 'см. results.json')}.",
@@ -311,9 +315,10 @@ def write_report(results):
         "",
         "## Покрытие",
         "",
-        f"Проверено кандидатных листьев: {n_checked}/8 (L1–L8). Всего листьев дерева: 10; "
-        "X1 (погода) и X2 (праздники) не проверены — нет источника данных. "
-        f"Итого покрытие {n_checked}/10.",
+        f"Проверено кандидатных листьев: {n_checked}/11 (L1–L11). "
+        "Всего листьев дерева: 12; X1 (погода) не проверен — нет источника данных; "
+        "X2 (праздники) закрыт семейством L11 (правило-вычислимые). "
+        f"Итого покрытие {n_checked}/12.",
         "",
         "## Вердикты",
         "",

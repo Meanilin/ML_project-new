@@ -1,13 +1,17 @@
-"""Маршрут, города/штаты, плановая скорость, перегрузка dest, отношения."""
+"""Маршрут, города/штаты, плановая скорость, перегрузка, отношения."""
 
 import numpy as np
 import pandas as pd
 
-# L5/L6 за флагами в build.py.
+# L5/L6/L9 за флагами в build.py.
 DEST_CONGESTION_FEATURES = ["dest_congestion_60m"]
 RELATION_FEATURES = ["planned_buffer_min", "is_short_haul", "distance_band"]
 RELATION_NUMERIC_FEATURES = ["planned_buffer_min", "is_short_haul"]
 RELATION_CATEGORICAL_FEATURES = ["distance_band"]
+# L9: плановая загруженность аэропорта вылета в ±60 мин от своего CRS_DEP.
+ORIGIN_CONGESTION_FEATURES = [
+    "origin_dep_congestion_60m", "origin_arr_congestion_60m",
+]
 _DISTANCE_BANDS = ["lt250", "250_500", "500_1000", "1000_2000", "gt2000"]
 
 
@@ -36,6 +40,14 @@ def _count_query(ev, key, query_ts, allow_exact):
     return merged["n"].sort_index()
 
 
+def _schedule_count(events, key, query_ts, window_min, exclude_self):
+    """Число событий в ±window_min от query_ts по накопительным суммам."""
+    hi = _count_query(events, key, query_ts + pd.Timedelta(minutes=window_min), True)
+    lo = _count_query(events, key, query_ts - pd.Timedelta(minutes=window_min), False)
+    count = hi.fillna(0.0) - lo.fillna(0.0) - float(exclude_self)
+    return count.clip(lower=0.0).to_numpy()
+
+
 def add_dest_congestion(df):
     """L5: число плановых прилётов в DEST в ±60 мин от своего CRS_ARR (без себя).
 
@@ -56,10 +68,45 @@ def add_dest_congestion(df):
     ev["n"] = ev.groupby("key", sort=False).cumcount() + 1.0
     ev = ev.sort_values("t", kind="mergesort")
 
-    hi = _count_query(ev, out["DEST"], arr_ts + pd.Timedelta(minutes=60), True)
-    lo = _count_query(ev, out["DEST"], arr_ts - pd.Timedelta(minutes=60), False)
-    count = hi.fillna(0.0) - lo.fillna(0.0) - 1.0
-    out["dest_congestion_60m"] = count.clip(lower=0.0).to_numpy()
+    out["dest_congestion_60m"] = _schedule_count(
+        ev, out["DEST"], arr_ts, window_min=60, exclude_self=True
+    )
+    return out
+
+
+def add_origin_congestion(df):
+    """L9: плановая загруженность ORIGIN в ±60 мин от своего CRS_DEP.
+
+    dep — плановые вылеты из ORIGIN (без себя), arr — плановые прилёты в
+    ORIGIN (прилетают другие рейсы; свой рейс в них не входит). Как и L5,
+    только расписание: CRS_DEP_TIME / CRS_ARR_TIME известны до вылета.
+    """
+    out = df.copy()
+    fl_date = pd.to_datetime(out["FL_DATE"])
+    dep_minutes = _hhmm_minutes(out["CRS_DEP_TIME"])
+    arr_minutes = _hhmm_minutes(out["CRS_ARR_TIME"])
+    dep_ts = fl_date + pd.to_timedelta(dep_minutes, unit="m")
+    # прилёт у вылетающих ночью может быть на следующие сутки
+    arr_ts = fl_date + pd.to_timedelta(arr_minutes, unit="m") + pd.to_timedelta(
+        np.where(dep_minutes > arr_minutes, 1, 0), unit="D"
+    )
+
+    def events(key_col, ts):
+        ev = pd.DataFrame({"key": out[key_col].to_numpy(), "t": ts.to_numpy()})
+        ev = ev.sort_values(["key", "t"], kind="mergesort")
+        ev["n"] = ev.groupby("key", sort=False).cumcount() + 1.0
+        return ev.sort_values("t", kind="mergesort")
+
+    # вылеты из ORIGIN — события с key=ORIGIN; прилёты в ORIGIN — события
+    # с key=DEST у других строк (наш рейс вылетает, а не прилетает)
+    dep_ev = events("ORIGIN", dep_ts)
+    arr_ev = events("DEST", arr_ts)
+    out["origin_dep_congestion_60m"] = _schedule_count(
+        dep_ev, out["ORIGIN"], dep_ts, window_min=60, exclude_self=True
+    )
+    out["origin_arr_congestion_60m"] = _schedule_count(
+        arr_ev, out["ORIGIN"], dep_ts, window_min=60, exclude_self=False
+    )
     return out
 
 
