@@ -9,7 +9,7 @@ ML-проект со структурой на основе [cookiecutter-data-s
 Основная метрика — ROC-AUC, валидация по времени. EDA и бейзлайн на LogReg — `notebooks/01_eda.ipynb`.
 
 ## Результаты
-В `RESULTS.md`
+В `RESULTS.md`; план экспериментов 3M → 30M — в `EXPERIMENT_PLAN.md`.
 
 ## Быстрый старт
 
@@ -18,9 +18,10 @@ uv sync                                                                     # с
 uv run jupyter lab notebooks/                                               # EDA и визуализация
 uv run scripts/train.py                                                     # обучение: по дефолту full + logreg
 uv run scripts/train.py model=lgbm                                          # LightGBM на полном наборе (с лагами)
-uv run scripts/train.py model=lgbm tuning.enabled=true tuning.n_trials=20   # + подбор гиперпараметров optuna
+uv run scripts/train.py model=lgbm tuning.enabled=true tuning.n_trials=20   # + подбор гиперпараметров optuna (tuning.metric=pr_auc)
 uv run scripts/train.py features=baseline model=logreg                      # бейзлайн из EDA
 uv run scripts/evaluate.py model=lgbm                                       # финальная оценка на test
+uv run scripts/smoke_models.py                                              # смок: все модели × наборы признаков
 ```
 
 > Скрипты запускайте из корня репозитория: пути в конфигах относительные.
@@ -30,9 +31,12 @@ uv run scripts/evaluate.py model=lgbm                                       # ф
 
 1. **test-период** (всё с `data.test_split_date`) трогается один раз — в `evaluate.py`.
 2. Признаки строятся на всём фрейме: преобразования не обучаются на данных,
-   лаги используют только прошлое каждого рейса — утечки нет.
+   лаги используют только прошлое каждого рейса, собственный вылет (в т.ч.
+   ранний) из своей истории исключён — утечки нет.
 3. Внутри train-периода — expanding window по полугодиям (`validation.*` в конфиге).
-4. Порог F1 подбирается на out-of-fold прогнозах; финальная модель учится на всём train.
+4. Порог подбирается на out-of-fold прогнозах политикой из `threshold.policy`
+   (дефолт `f2`): FN — пропущенная задержка — дороже FP, см. `my_research/metrics.py`
+   и `EXPERIMENT_PLAN.md`; финальная модель учится на всём train.
 5. `scripts/evaluate.py` — итоговая оценка на test с порогом из валидации.
 
 ## Структура
