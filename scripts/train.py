@@ -4,9 +4,11 @@
     1) данные делятся по времени: train до data.test_split_date, test после;
     2) признаки строятся сразу на всём фрейме — преобразования не «обучаются»
        на данных, а лаги используют только прошлое каждого рейса (утечки нет);
-    3) при tuning.enabled optuna подбирает гиперпараметры по среднему ROC-AUC
-       тех же фолдов; пространство поиска — секция search в model/*.yaml;
-    4) порог F1 подбирается на out-of-fold прогнозах, не на test;
+    3) при tuning.enabled optuna подбирает гиперпараметры по среднему
+       tuning.metric тех же фолдов (по умолчанию PR-AUC);
+       пространство поиска — секция search в model/*.yaml;
+    4) порог подбирается на out-of-fold прогнозах политикой threshold.policy
+       (дефолт f2: FN — пропущенная задержка — дороже FP), не на test;
     5) финальная модель учится на всём train-периоде; единственная оценка на
        test — scripts/evaluate.py.
 
@@ -39,6 +41,7 @@ from my_research.features.build import (
 from my_research.metrics import policy_report, select_threshold
 from my_research.models import (
     LIMITED_CARDINALITY_MODELS,
+    RAW_FEATURE_MODELS,
     build_model,
     build_preprocessor_from_cfg,
 )
@@ -54,6 +57,37 @@ def make_estimator(cfg, params=None, cat_features=None):
     if preprocessor is None:
         return model
     return Pipeline([("prep", preprocessor), ("clf", model)])
+
+
+def load_or_build_frame(cfg):
+    """(X, y, FL_DATE) с кэшем собранного фрейма.
+
+    Фрейм детерминирован конфигом признаков и не зависит от модели, а на
+    полном 30M строится десятки минут; train и evaluate строят одно и то же —
+    при data.frame_cache первый прогон пишет parquet, второй читает. Путь
+    кэша должен соответствовать raw_file и features.* (старый кэш при других
+    флагах — ошибка эксперимента, удаляется вручную).
+    """
+    cache = cfg.data.get("frame_cache", None)
+    if cache and Path(cache).exists():
+        blob = pd.read_parquet(cache)
+        return (
+            blob.drop(columns=["delayed", "FL_DATE"]),
+            blob["delayed"].to_numpy(),
+            blob["FL_DATE"],
+        )
+    read_columns = cfg.data.get("read_columns", None)
+    flown = prepare_flights(
+        Path(cfg.paths.raw) / cfg.data.raw_file,
+        cfg.data.delay_threshold_min,
+        usecols=list(read_columns) if read_columns else None,
+    )
+    X = build_feature_frame(flown, **frame_kwargs(cfg))
+    y = flown["delayed"].to_numpy()
+    if cache:
+        Path(cache).parent.mkdir(parents=True, exist_ok=True)
+        pd.concat([X, flown[["delayed", "FL_DATE"]].copy()], axis=1).to_parquet(cache)
+    return X, y, flown["FL_DATE"]
 
 
 def expanding_folds(dates, cfg):
@@ -124,39 +158,48 @@ def suggest_params(trial, search_cfg):
 
 @hydra.main(config_path="../configs", config_name="config", version_base="1.3")
 def main(cfg):
-    flown = prepare_flights(
-        Path(cfg.paths.raw) / cfg.data.raw_file, cfg.data.delay_threshold_min
-    )
-    print(f"рейсов: {len(flown):,}, доля задержанных {flown.delayed.mean():.3f}")
+    X, y, dates_all = load_or_build_frame(cfg)
+    print(f"рейсов: {len(y):,}, доля задержанных {y.mean():.3f}")
 
-    X = build_feature_frame(flown, **frame_kwargs(cfg))
-    y = flown["delayed"].to_numpy()
-
-    raw_features = build_preprocessor_from_cfg(cfg) is None
+    # сырые модели едят category-dtype и без препроцессора, и с L8
+    # (тогда препроцессор — только PairTargetEncoder, категории те же)
+    raw_features = cfg.model.name in RAW_FEATURE_MODELS
     cat_features = sorted(CAT_COLS & set(X.columns)) if raw_features else None
     if raw_features:
         for c in CAT_COLS & set(X.columns):
             X[c] = X[c].astype("category")
     if cfg.model.name in LIMITED_CARDINALITY_MODELS:
-        drop = list(HIGH_CARDINALITY_FEATURES & set(X.columns))
+        # histgb: у sklearn лимит 255 категорий; route (тысячи), ORIGIN/DEST (380)
+        # и города (363) не влезают — убираем всё, что больше лимита
+        drop = [c for c in cat_features or [] if X[c].nunique() > 255]
+        drop += [c for c in set(HIGH_CARDINALITY_FEATURES) & set(X.columns)
+                 if c not in drop]
         X = X.drop(columns=drop)
         cat_features = [c for c in cat_features if c not in drop]
+        if cfg.features.get("include_oof_encoding", False):
+            # обе OOF-пары target-encoding построены на ORIGIN, который только
+            # что выброшен по лимиту кардинальности — L8 для histgb вырожден
+            cfg.features.include_oof_encoding = False
+            print("histgb: include_oof_encoding отключён — ключи TE (ORIGIN) "
+                  "выброшены по лимиту 255 категорий")
 
-    test = (flown.FL_DATE >= cfg.data.test_split_date).to_numpy()
+    test = (dates_all >= cfg.data.test_split_date).to_numpy()
     X_tr, y_tr = X[~test], y[~test]
-    dates_tr = flown.FL_DATE.to_numpy()[~test]
+    dates_tr = dates_all.to_numpy()[~test]
     print(f"train-период: {len(y_tr):,} | test-период: {test.sum():,} (не оцениваем) "
           f"| признаков: {X.shape[1]}")
 
     n_sub = cfg.data.train_subsample
     folds = expanding_folds(dates_tr, cfg)
 
-    # подбор гиперпараметров: критерий — средний ROC-AUC тех же фолдов
+    # подбор гиперпараметров: критерий — средний по фолдам tuning.metric
+    # (PR-AUC по умолчанию: редкий класс, лучше согласован со стоимостью FN)
     best_params = None
     if cfg.tuning.enabled:
         search_cfg = cfg.model.get("search")
         if not search_cfg:
             raise ValueError("tuning.enabled=true, а у модели нет секции search")
+        tuning_metric = cfg.tuning.get("metric", "pr_auc")
         optuna.logging.set_verbosity(optuna.logging.WARNING)
 
         def objective(trial):
@@ -164,8 +207,8 @@ def main(cfg):
             fold_report, _, _ = run_cv(
                 cfg, params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features
             )
-            value = float(np.mean([f["roc_auc"] for f in fold_report]))
-            print(f"  trial {trial.number}: cv roc_auc={value:.4f} | {params}")
+            value = float(np.mean([f[tuning_metric] for f in fold_report]))
+            print(f"  trial {trial.number}: cv {tuning_metric}={value:.4f} | {params}")
             return value
 
         study = optuna.create_study(
@@ -174,7 +217,7 @@ def main(cfg):
         )
         study.optimize(objective, n_trials=cfg.tuning.n_trials)
         best_params = dict(study.best_params)
-        print(f"лучшие параметры: {best_params} (cv roc_auc={study.best_value:.4f})")
+        print(f"лучшие параметры: {best_params} (cv {tuning_metric}={study.best_value:.4f})")
 
     fold_report, proba_oof, y_oof = run_cv(
         cfg, best_params, X_tr, y_tr, dates_tr, folds, n_sub, cat_features
@@ -183,11 +226,11 @@ def main(cfg):
     # порог подбираем на out-of-fold прогнозах политикой из конфига
     # (см. outputs/metric_research/report.md); все OOF вне обучения своих моделей
     threshold_cfg = cfg.get("threshold", {})
-    threshold_policy = threshold_cfg.get("policy", "f1")
+    threshold_policy = threshold_cfg.get("policy", "f2")
     threshold = round(
         select_threshold(
             proba_oof, y_oof, threshold_policy,
-            float(threshold_cfg.get("fp_cost_ratio", 2.0)),
+            float(threshold_cfg.get("fn_cost_ratio", 2.0)),
         ),
         2,
     )
@@ -228,6 +271,9 @@ def main(cfg):
     joblib.dump(estimator, out_dir / "model.joblib")
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
     (out_dir / "config.yaml").write_text(OmegaConf.to_yaml(cfg, resolve=True))
+    # колонки после срезов под модель (histgb: кардинальность > 255 и т.п.) —
+    # evaluate.py строит тот же фрейм и воспроизводит срез по этому списку
+    (out_dir / "feature_columns.json").write_text(json.dumps(list(X.columns)))
     if best_params:
         (out_dir / "best_params.yaml").write_text(OmegaConf.to_yaml(OmegaConf.create(best_params)))
 
@@ -246,7 +292,8 @@ def main(cfg):
         })
         if best_params:
             mlflow.log_metric("tuned_best_cv_roc_auc", metrics["tuning"]["best_cv_roc_auc"])
-        for name in ("model.joblib", "metrics.json", "config.yaml", "best_params.yaml"):
+        for name in ("model.joblib", "metrics.json", "config.yaml",
+                     "best_params.yaml", "feature_columns.json"):
             p = out_dir / name
             if p.exists():
                 mlflow.log_artifact(str(p))

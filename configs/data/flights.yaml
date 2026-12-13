@@ -3,3 +3,9 @@ raw_file: flights_sample_3m.csv
 delay_threshold_min: 15.0
 test_split_date: "2023-01-01"
 train_subsample: null
+# lean-чтение CSV: список только нужных признакам/таргету колонок (null = все);
+# экономит память/время на полном 30M
+read_columns: null
+# parquet-кэш собранного фрейма: train и evaluate строят один и тот же фрейм,
+# второй прогон читает готовый. Путь должен соответствовать raw_file и features.*
+frame_cache: null

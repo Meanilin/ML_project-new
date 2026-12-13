@@ -16,9 +16,9 @@ TARGET = "delayed"
 DELAY_THRESHOLD_MIN = 15.0
 
 
-def load_flights(path):
-    """Читает сырой CSV, FL_DATE переводит в дату."""
-    return pd.read_csv(path, parse_dates=["FL_DATE"])
+def load_flights(path, usecols=None):
+    """Читает сырой CSV, FL_DATE переводит в дату; usecols — lean-чтение."""
+    return pd.read_csv(path, parse_dates=["FL_DATE"], usecols=usecols)
 
 
 def drop_post_departure(df):
@@ -33,6 +33,6 @@ def add_target(df, threshold_min=DELAY_THRESHOLD_MIN):
     return flown
 
 
-def prepare_flights(path, threshold_min=DELAY_THRESHOLD_MIN):
+def prepare_flights(path, threshold_min=DELAY_THRESHOLD_MIN, usecols=None):
     """Полная загрузка: CSV, убрать утечки, таргет."""
-    return add_target(drop_post_departure(load_flights(path)), threshold_min)
+    return add_target(drop_post_departure(load_flights(path, usecols)), threshold_min)
