@@ -1,4 +1,9 @@
-"""Лаг-признаки: недавняя история задержек, известная к плановому вылету."""
+"""Лаг-признаки: недавняя история задержек, известная к плановому вылету.
+
+Собственный вылет исключён из своей истории: ранний вылет (фактическое
+время раньше планового) иначе попадал бы в собственное окно — а его исход
+и есть таргет (ранний вылет не бывает задержкой >15 мин).
+"""
 
 import pandas as pd
 
@@ -9,6 +14,7 @@ _LAG_KEYS = {
     "dest": "DEST",
     "airline": "AIRLINE_CODE",
     "route": "route",
+    "fl_number": "_service_key",
 }
 _WINDOWS = {
     "1h": pd.Timedelta(hours=1),
@@ -63,6 +69,14 @@ SEASONAL_LAG_FEATURES = [
 ] + [
     "lag_origin_flights_samehour_yesterday",
     "lag_origin_flights_samehour_lastweek",
+]
+
+# L10: история номера рейса (AIRLINE_CODE+FL_NUMBER, сервис авиакомпании):
+# хронически опаздывающие номера; окно сутки почти пустое, поэтому от 7d.
+FLIGHT_LAG_FEATURES = [
+    f"lag_fl_number_{m}_{w}"
+    for w in ("7d", "30d")
+    for m in ("rate", "flights", "mean_delay")
 ]
 
 
@@ -130,11 +144,13 @@ def _stats_between(cum, key, crs_ts, older_delta, newer_delta):
 
 def add_lag_features(df, threshold_min=DELAY_THRESHOLD_MIN, include_short_lags=False,
                      include_long_lags=False, include_route_lags=False,
-                     include_seasonal_lags=False):
-    """Добавляет колонки LAG_FEATURES и включённых семейств L1–L4.
+                     include_seasonal_lags=False, include_flight_history=False):
+    """Добавляет колонки LAG_FEATURES и включённых семейств L1–L4, L10.
 
     Семейства за флагами; при всех флагах False результат совпадает с L0.
-    Для L3 нужна колонка route (строится в route.add_route_features).
+    Для L3 нужна колонка route (строится в route.add_route_features),
+    для L10 — AIRLINE_CODE и FL_NUMBER. Собственное событие рейса из его
+    окон исключено (см. докстринг модуля).
     """
     out = df.copy()
     crs_ts = pd.to_datetime(out["FL_DATE"]) + pd.to_timedelta(
@@ -147,10 +163,34 @@ def add_lag_features(df, threshold_min=DELAY_THRESHOLD_MIN, include_short_lags=F
         "delayed": (out["DEP_DELAY"] > threshold_min).astype(float).to_numpy(),
         "delay": out["DEP_DELAY"].astype(float).to_numpy(),
     })
+    own_delayed = events["delayed"].to_numpy()
+    own_delay = events["delay"].to_numpy()
+
+    def _excl_self(stats, lo, hi):
+        """(n, delayed, delay) окна [lo, hi) без собственного события рейса.
+
+        Ранний вылет (act < crs) попадает в собственные окна истории,
+        хотя на момент прогноза собственного вылета ещё не было; вычитаем
+        его вклад. Поздние и ровно в срок в окно не попадают (окно строго
+        до планового времени), для них own_in = 0.
+        """
+        n, delayed, delay = stats
+        own_in = ((act_ts >= lo) & (act_ts < hi)).to_numpy().astype(float)
+        return (
+            n - own_in,
+            delayed - own_in * own_delayed,
+            delay - own_in * own_delay,
+        )
 
     prefixes = ["origin", "dest", "airline"]
     if include_route_lags:
         prefixes.append("route")
+    if include_flight_history:
+        # один номер без авиакомпании не идентифицирует сервис (номера совпадают)
+        out["_service_key"] = (
+            out["AIRLINE_CODE"].astype(str) + "_" + out["FL_NUMBER"].astype(str)
+        )
+        prefixes.append("fl_number")
 
     for prefix in prefixes:
         key = out[_LAG_KEYS[prefix]]
@@ -158,13 +198,16 @@ def add_lag_features(df, threshold_min=DELAY_THRESHOLD_MIN, include_short_lags=F
         hi = _query_cumulative(cum, key, crs_ts)
 
         def stats_at(delta, _cum=cum, _key=key, _hi=hi):
-            return _stats_at(_cum, _key, crs_ts, _hi, delta)
+            stats = _stats_at(_cum, _key, crs_ts, _hi, delta)
+            return _excl_self(stats, crs_ts - delta, crs_ts)
 
         def stats_between(older_delta, newer_delta, _cum=cum, _key=key):
-            return _stats_between(_cum, _key, crs_ts, older_delta, newer_delta)
+            stats = _stats_between(_cum, _key, crs_ts, older_delta, newer_delta)
+            return _excl_self(stats, crs_ts - older_delta, crs_ts - newer_delta)
 
-        n24, delayed24, delay24 = stats_at(_WINDOWS["24h"])
-        out[f"lag_{prefix}_rate_24h"] = (delayed24 / n24).to_numpy()
+        if prefix != "fl_number":
+            n24, delayed24, delay24 = stats_at(_WINDOWS["24h"])
+            out[f"lag_{prefix}_rate_24h"] = (delayed24 / n24).to_numpy()
         if prefix == "origin":
             n1, delayed1, _ = stats_at(_WINDOWS["1h"])
             out["lag_origin_rate_1h"] = (delayed1 / n1).to_numpy()
@@ -195,6 +238,13 @@ def add_lag_features(df, threshold_min=DELAY_THRESHOLD_MIN, include_short_lags=F
             out["lag_route_flights_30d"] = n.fillna(0.0).to_numpy()
             out["lag_route_mean_delay_30d"] = (delay / n).to_numpy()
 
+        if include_flight_history and prefix == "fl_number":
+            for w in ("7d", "30d"):
+                n, delayed, delay = stats_at(_WINDOWS[w])
+                out[f"lag_fl_number_rate_{w}"] = (delayed / n).to_numpy()
+                out[f"lag_fl_number_flights_{w}"] = n.fillna(0.0).to_numpy()
+                out[f"lag_fl_number_mean_delay_{w}"] = (delay / n).to_numpy()
+
         if include_seasonal_lags and prefix in ("origin", "dest", "airline"):
             for name, (older, newer) in _SEASONAL_BOUNDS.items():
                 n, delayed, _ = stats_between(older, newer)
@@ -202,4 +252,6 @@ def add_lag_features(df, threshold_min=DELAY_THRESHOLD_MIN, include_short_lags=F
                 if prefix == "origin":
                     out[f"lag_origin_flights_samehour_{name}"] = n.fillna(0.0).to_numpy()
 
+    if include_flight_history:
+        out = out.drop(columns=["_service_key"])
     return out
