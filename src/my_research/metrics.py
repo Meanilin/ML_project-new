@@ -1,16 +1,22 @@
 """Выбор порога классификации по политикам и оценка ошибок.
 
-Бизнес-асимметрия: ложная тревога (FP: сказали «задержка», её нет) дороже
-пропуска (FN). Политика cost выбирает порог минимизацией цены
-lambda*FP + FN (lambda = цена FP в единицах цены FN) на истории.
-Сетка порогов та же, что была в train.py (0.05–0.95, 181 точка), и
-политика f1 тождественна прежнему максимуму F1 на pooled OOF.
+Бизнес-асимметрия (задача: предупреждать задержки >15 мин): пропуск
+задержки (FN: сказали «задержки нет», а она есть) дороже ложной тревоги
+(FP: предупредили, задержки не случилось). Политика cost выбирает порог
+минимизацией цены FP + fn_cost_ratio*FN (fn_cost_ratio = цена FN в
+единицах цены FP) на истории.
+
+Сетка порогов та же, что была в train.py (0.05–0.95, 181 точка).
+Политики f1/f05/prec50/fixed05 оставлены для сопоставимости с прежним
+прогоном metric_research (когда считали FP дороже FN): f05 и prec50
+завышают порог и при новой асимметрии не подходят как дефолт — см.
+EXPERIMENT_PLAN.md.
 """
 
 import numpy as np
 
 THRESHOLDS = np.linspace(0.05, 0.95, 181)
-POLICIES = ("f1", "f05", "cost", "prec50", "fixed05")
+POLICIES = ("f1", "f2", "cost", "rec80", "fixed05", "f05", "prec50")
 
 
 def _counts_at_thresholds(proba, y, thresholds=THRESHOLDS):
@@ -38,8 +44,12 @@ def _fbeta(tp, fp, fn, beta):
     return np.where(denom > 0, (1.0 + b2) * precision * recall / np.maximum(denom, 1e-12), 0.0)
 
 
-def select_threshold(proba, y, policy="f1", fp_cost_ratio=5.0):
-    """Порог по политике на истории (proba, y). 'cost' — минимум lambda*FP + FN."""
+def select_threshold(proba, y, policy="f2", fn_cost_ratio=2.0):
+    """Порог по политике на истории (proba, y).
+
+    'cost' — минимум FP + fn_cost_ratio*FN (FN дороже FP).
+    'rec80' — максимум precision при recall не ниже 0.8.
+    """
     if policy == "fixed05":
         return 0.5
     tp, fp, fn = _counts_at_thresholds(proba, y)
@@ -49,8 +59,11 @@ def select_threshold(proba, y, policy="f1", fp_cost_ratio=5.0):
     if policy == "f05":
         scores = _fbeta(tp, fp, fn, beta=0.5)
         return float(THRESHOLDS[int(np.argmax(scores))])
+    if policy == "f2":
+        scores = _fbeta(tp, fp, fn, beta=2.0)
+        return float(THRESHOLDS[int(np.argmax(scores))])
     if policy == "cost":
-        costs = fp_cost_ratio * fp + fn
+        costs = fp + fn_cost_ratio * fn
         return float(THRESHOLDS[int(np.argmin(costs))])
     if policy == "prec50":
         precision = tp / np.maximum(tp + fp, 1.0)
@@ -59,6 +72,15 @@ def select_threshold(proba, y, policy="f1", fp_cost_ratio=5.0):
         if not np.any(ok):
             return float(THRESHOLDS[int(np.argmax(precision))])
         masked = np.where(ok, recall, -1.0)
+        return float(THRESHOLDS[int(np.argmax(masked))])
+    if policy == "rec80":
+        precision = tp / np.maximum(tp + fp, 1.0)
+        recall = tp / np.maximum(tp + fn, 1.0)
+        ok = recall >= 0.8
+        if not np.any(ok):
+            # даже на самом низком пороге recall < 0.8 — берём максимум recall
+            return float(THRESHOLDS[int(np.argmax(recall))])
+        masked = np.where(ok, precision, -1.0)
         return float(THRESHOLDS[int(np.argmax(masked))])
     raise ValueError(f"Неизвестная политика порога: {policy!r}")
 
@@ -74,15 +96,19 @@ def confusion_at(proba, y, threshold):
     return tp, fp, fn, tn
 
 
-def error_cost(tp, fp, fn, n, fp_cost_ratio):
-    """Стоимость ошибок на 1000 рейсов при цене FP = fp_cost_ratio * цены FN."""
+def error_cost(tp, fp, fn, n, fn_cost_ratio):
+    """Стоимость ошибок на 1000 рейсов при цене FN = fn_cost_ratio * цены FP."""
     if n == 0:
         return 0.0
-    return (fp_cost_ratio * fp + fn) * 1000.0 / n
+    return (fp + fn_cost_ratio * fn) * 1000.0 / n
 
 
-def policy_report(proba, y, threshold, fp_cost_ratios=(1.0, 2.0, 5.0, 10.0)):
-    """Метрики при фиксированном пороге: precision/recall/F1 и стоимость по lambda."""
+def policy_report(proba, y, threshold, fn_cost_ratios=(1.0, 2.0, 5.0, 10.0)):
+    """Метрики при фиксированном пороге: precision/recall/F1 и стоимость по r.
+
+    cost_per_1000[r] = (FP + r*FN)*1000/n — цена пропущенной задержки
+    в r единицах цены ложной тревоги.
+    """
     y = np.asarray(y, dtype=int)
     tp, fp, fn, tn = confusion_at(proba, y, threshold)
     precision = tp / max(tp + fp, 1)
@@ -96,6 +122,6 @@ def policy_report(proba, y, threshold, fp_cost_ratios=(1.0, 2.0, 5.0, 10.0)):
         "f1": round(float(f1), 4),
         "cost_per_1000": {
             str(ratio): round(error_cost(tp, fp, fn, len(y), ratio), 3)
-            for ratio in fp_cost_ratios
+            for ratio in fn_cost_ratios
         },
     }

@@ -21,13 +21,15 @@ validation:
 tuning:
   enabled: false             # подбор гиперпараметров optuna по CV
   n_trials: 20
+  metric: pr_auc             # критерий отбора trial: pr_auc | roc_auc
 
 threshold:
   # Порог по OOF в train.py (my_research.metrics.select_threshold).
-  # f1 — прежнее правило; f05 — внедрено по metric_research (FP дороже FN);
-  # cost — минимум fp_cost_ratio*FP + FN; prec50/fixed05 — см. metrics.py.
-  policy: f05
-  fp_cost_ratio: 2.0          # цена FP в единицах цены FN, только для policy=cost
+  # Асимметрия: FN (пропущенная задержка) дороже FP (ложная тревога).
+  # f2 — F-beta=2 (recall важнее precision); cost — минимум FP + fn_cost_ratio*FN;
+  # rec80 — максимум precision при recall >= 0.8; f1/f05/prec50/fixed05 — см. metrics.py.
+  policy: f2
+  fn_cost_ratio: 2.0          # цена FN в единицах цены FP, только для policy=cost
 
 mlflow:
   tracking_uri: sqlite:///${paths.outputs}/mlflow.db
