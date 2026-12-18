@@ -71,6 +71,7 @@ def main(cfg):
         "pr_auc": round(average_precision_score(y, proba), 4),
         "threshold": at_threshold["threshold"],
         "f1": at_threshold["f1"],
+        "f2": at_threshold["f2"],
         "precision": at_threshold["precision"],
         "recall": at_threshold["recall"],
         # cost_per_1000[r] = (FP + r*FN)*1000/n: цена пропущенной задержки

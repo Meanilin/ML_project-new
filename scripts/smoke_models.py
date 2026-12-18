@@ -157,7 +157,9 @@ def run_smoke(models, variants, rows, train_frac, tune):
                 # порог по OOF-политике дефолта (f2) — смок и этого пути
                 threshold = train_mod.select_threshold(proba, y[va], "f2", 2.0)
                 report = train_mod.policy_report(proba, y[va], threshold)
-                print(f"  [OK] {label}: roc_auc={roc:.3f} pr_auc={pr:.3f} "
+                f2 = (5 * report["precision"] * report["recall"]
+                      / max(4 * report["precision"] + report["recall"], 1e-12))
+                print(f"  [OK] {label}: f2={f2:.4f} roc_auc={roc:.3f} pr_auc={pr:.3f} "
                       f"порог={threshold:.2f} prec={report['precision']:.2f} "
                       f"rec={report['recall']:.2f} ({time.time() - t0:.0f}с, "
                       f"фичей {X.shape[1]})", flush=True)

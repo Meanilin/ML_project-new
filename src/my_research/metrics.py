@@ -103,8 +103,22 @@ def error_cost(tp, fp, fn, n, fn_cost_ratio):
     return (fp + fn_cost_ratio * fn) * 1000.0 / n
 
 
+def fbeta_score(tp, fp, fn, beta):
+    """F-бета по матрице ошибок; beta=2 штрафует пропуск (FN) сильнее ложной тревоги."""
+    precision = tp / max(tp + fp, 1)
+    recall = tp / max(tp + fn, 1)
+    b2 = beta * beta
+    return (1.0 + b2) * precision * recall / max(b2 * precision + recall, 1e-12)
+
+
+def fbeta_at(proba, y, threshold, beta=2.0):
+    """F-бета при фиксированном пороге."""
+    tp, fp, fn, _ = confusion_at(proba, y, threshold)
+    return fbeta_score(tp, fp, fn, beta)
+
+
 def policy_report(proba, y, threshold, fn_cost_ratios=(1.0, 2.0, 5.0, 10.0)):
-    """Метрики при фиксированном пороге: precision/recall/F1 и стоимость по r.
+    """Метрики при фиксированном пороге: precision/recall/F1/F2 и стоимость по r.
 
     cost_per_1000[r] = (FP + r*FN)*1000/n — цена пропущенной задержки
     в r единицах цены ложной тревоги.
@@ -120,6 +134,7 @@ def policy_report(proba, y, threshold, fn_cost_ratios=(1.0, 2.0, 5.0, 10.0)):
         "precision": round(float(precision), 4),
         "recall": round(float(recall), 4),
         "f1": round(float(f1), 4),
+        "f2": round(fbeta_score(tp, fp, fn, beta=2.0), 4),
         "cost_per_1000": {
             str(ratio): round(error_cost(tp, fp, fn, len(y), ratio), 3)
             for ratio in fn_cost_ratios

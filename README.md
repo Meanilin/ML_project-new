@@ -18,7 +18,7 @@ uv sync                                                                     # с
 uv run jupyter lab notebooks/                                               # EDA и визуализация
 uv run scripts/train.py                                                     # обучение: по дефолту full + logreg
 uv run scripts/train.py model=lgbm                                          # LightGBM на полном наборе (с лагами)
-uv run scripts/train.py model=lgbm tuning.enabled=true tuning.n_trials=20   # + подбор гиперпараметров optuna (tuning.metric=pr_auc)
+uv run scripts/train.py model=lgbm tuning.enabled=true tuning.n_trials=20   # + подбор гиперпараметров optuna по F2
 uv run scripts/train.py features=baseline model=logreg                      # бейзлайн из EDA
 uv run scripts/evaluate.py model=lgbm                                       # финальная оценка на test
 uv run scripts/smoke_models.py                                              # смок: все модели × наборы признаков
@@ -26,6 +26,8 @@ uv run scripts/smoke_models.py                                              # с
 
 > Скрипты запускайте из корня репозитория: пути в конфигах относительные.
 > Чекпоинт, метрики и разрешённый конфиг прогона — в `outputs/<эксперимент>/`.
+
+Подбор гиперпараметров: критерий, ранняя остановка, потолок итераций и возобновление — секция `tuning` в `configs/config.yaml`. Исследование сохраняется в `outputs/<эксперимент>/study.db` и продолжается при перезапуске с тем же `experiment.name`; дефолтные параметры стоят первым триалом. Чтобы гонять несколько моделей параллельно на одной машине, задайте `compute.n_threads=4` каждой: иначе каждый процесс захватывает все ядра.
 
 ## Схема эксперимента
 

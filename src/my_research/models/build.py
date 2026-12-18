@@ -22,12 +22,28 @@ RAW_FEATURE_MODELS = {"lgbm", "catboost", "xgboost", "histgb"}
 # HistGradientBoosting (sklearn) не берёт категориальные признаки с кардинальностью > 255.
 LIMITED_CARDINALITY_MODELS = {"histgb"}
 
+# Параметр числа потоков у моделей, которые управляют им сами; histgb и
+# линейные модели берут потоки из OpenMP (compute.n_threads для них задаёт
+# threadpoolctl в scripts/train.py).
+THREAD_PARAM = {
+    "lgbm": "num_threads", "xgboost": "n_jobs", "catboost": "thread_count",
+    "random_forest": "n_jobs", "extra_trees": "n_jobs",
+}
+
 
 def build_model(cfg, params=None, cat_features=None):
-    """Оценщик из cfg.model; params переопределяют/дополняют model.params."""
+    """Оценщик из cfg.model; params переопределяют/дополняют model.params.
+
+    compute.n_threads, если задан, перекрывает число потоков модели: нужно,
+    когда на одной машине работают несколько процессов (иначе каждый
+    захватывает все ядра и они мешают друг другу).
+    """
     merged = dict(cfg.model.params)
     if params:
         merged.update(params)
+    n_threads = cfg.get("compute", {}).get("n_threads", None)
+    if n_threads and cfg.model.name in THREAD_PARAM:
+        merged[THREAD_PARAM[cfg.model.name]] = int(n_threads)
     name = cfg.model.name
     if name == "logreg":
         return LogisticRegression(**merged)
